@@ -394,11 +394,12 @@
         
         // Match sales managers to a location based on regions
         function getSalesManagersForLocation(address) {
-            if (!salesManagers || salesManagers.length === 0) return [];
+            const sourceManagers = allSalesManagers || [];
+            if (!sourceManagers.length) return [];
             const { states: locationStates, countries: locationCountries } = extractRegionsFromAddress(address);
             console.log('[SalesManagers] Matching managers for address', { address, locationStates, locationCountries });
             if (locationStates.length === 0 && locationCountries.length === 0) return [];
-            return salesManagers.filter(manager => {
+            return sourceManagers.filter(manager => {
                 const matches = managerMatchesCoverage(manager, locationStates, locationCountries);
                 if (matches) {
                     console.log('[SalesManagers] Location manager match', {
@@ -419,26 +420,12 @@
             const title = manager.title ? `<div style="font-size: 0.85em; color: rgba(255,255,255,0.7); margin-top: 4px;">${manager.title}</div>` : '';
             const email = manager.email ? `<a href="mailto:${manager.email}" style="color: #fff; text-decoration: underline; font-size: 0.9em;">${manager.email}</a>` : '';
             const phone = manager.phone ? `<a href="${telHref(manager.phone)}" style="color: #fff; text-decoration: underline; font-size: 0.9em;">${manager.phone}</a>` : '';
-            const coverageParts = [];
-            if (manager.states && manager.states.length) {
-                coverageParts.push(`States: ${manager.states.join(', ')}`);
-            }
-            if (manager.countries && manager.countries.length) {
-                coverageParts.push(`Countries: ${manager.countries.join(', ')}`);
-            }
-            const legacyRegions = (!coverageParts.length && manager.regions && manager.regions.length)
-                ? manager.regions.join(', ')
-                : '';
-            const coverage = coverageParts.length
-                ? `<div style="font-size: 0.85em; color: rgba(255,255,255,0.7); margin-top: 4px;">${coverageParts.join(' • ')}</div>`
-                : (legacyRegions ? `<div style="font-size: 0.85em; color: rgba(255,255,255,0.7); margin-top: 4px;">${legacyRegions}</div>` : '');
             
             return `<div class="sales-manager-item" style="display: flex; gap: 12px; padding: 12px; margin-bottom: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid var(--border);">
                 ${photo ? `<div style="flex-shrink: 0;">${photo}</div>` : ''}
                 <div style="flex: 1;">
                     <div style="font-weight: 600; color: #fff;">${name}</div>
                     ${title}
-                    ${coverage}
                     ${email ? `<div style="margin-top: 6px;">${email}</div>` : ''}
                     ${phone ? `<div style="margin-top: 4px;">${phone}</div>` : ''}
                 </div>
@@ -579,6 +566,42 @@
             }
             return best || null;
         }
+
+        function normalizeCapabilityItems(rawCapabilities, links) {
+            const items = [];
+            if (Array.isArray(rawCapabilities)) {
+                rawCapabilities.forEach(item => {
+                    if (typeof item === 'string') {
+                        const label = item.trim();
+                        if (label) items.push({label, url: ''});
+                    } else if (item && typeof item === 'object' && item.label) {
+                        items.push({
+                            label: String(item.label).trim(),
+                            url: item.url ? String(item.url).trim() : ''
+                        });
+                    }
+                });
+            } else if (typeof rawCapabilities === 'string') {
+                rawCapabilities
+                    .split(/\r?\n|,/)
+                    .map(entry => entry.trim())
+                    .filter(Boolean)
+                    .forEach(label => items.push({label, url: ''}));
+            }
+
+            if (items.length === 0 && Array.isArray(links)) {
+                links.forEach(link => {
+                    if (link && link.label) {
+                        items.push({
+                            label: String(link.label).trim(),
+                            url: link.url ? String(link.url).trim() : ''
+                        });
+                    }
+                });
+            }
+
+            return items.filter(item => item.label);
+        }
         
         // Build features from locations
         function parseCoords(s) {
@@ -628,6 +651,19 @@
                             : (/^Aerospace\s*&\s*Industrials/i.test(buHqFull) ? 'Aerospace & Industrials'
                             : (/^Partners/i.test(buHqFull) ? 'Partners' : '')));
                     const phone = r.phone || findPhoneForAddress(r.address) || '';
+                    const regionInfo = extractRegionsFromAddress(r.address || '');
+                    const regionStates = Array.isArray(regionInfo.states)
+                        ? regionInfo.states.map(normalizeStateCode).filter(Boolean)
+                        : [];
+                    let regionCountries = Array.isArray(regionInfo.countries)
+                        ? regionInfo.countries.map(normalizeCountryName).filter(Boolean)
+                        : [];
+                    if (regionStates.length && regionCountries.length === 0) {
+                        regionCountries.push('United States');
+                    }
+                    regionCountries = Array.from(new Set(regionCountries));
+                    const regionCountryKeys = regionCountries.map(countryKey);
+                    const capabilityItems = normalizeCapabilityItems(r.capabilities, r.links);
                     const cached = WX_CACHE.get(wxKey(lat, lon));
                     return {
                         type: 'Feature',
@@ -639,12 +675,17 @@
                             lon,
                             address: r.address || '',
                             phone: phone,
+                            email: r.email || '',
+                            states: regionStates,
+                            countries: regionCountries,
+                            countryKeys: regionCountryKeys,
                             bu: buFull || '',
                             buHq: buHqFull || '',
                             buEffective: buEffective || '',
                             linkLabel: r.linkLabel || '',
                             links: r.links || null,
                             linksHeader: r.linksHeader || null,
+                            capabilities: capabilityItems,
                             title: r.title || '',
                             heading: r.title || '',
                             video: r.video || '',
@@ -680,26 +721,9 @@
                 map.getSource('biz').setData(fc);
             }
             const ct = document.getElementById('countTotal');
-            // Update total count based on current filter (default is locations)
-            let totalCount = 0;
-            if (currentFilter === 'locations') {
-                totalCount = feats.length;
-            } else if (currentFilter === 'global-reps') {
-                totalCount = hardcodedSalesManagers.filter(m => 
-                    (!m.states || m.states.length === 0) && 
-                    (!m.countries || m.countries.length === 0)
-                ).length;
-            } else if (currentFilter === 'outside-reps') {
-                totalCount = hardcodedSalesManagers.filter(m => 
-                    (m.states && m.states.length > 0) || 
-                    (m.countries && m.countries.length > 0)
-                ).length;
-            }
-            if (ct) ct.textContent = totalCount;
+            if (ct) ct.textContent = feats.length;
             
-            // Update marker visibility based on current mode
-            updateMarkerVisibility();
-            
+            populateRegionFilters();
             buildList();
             applyMapFilter();
             if (settings.showWeather) {
@@ -722,35 +746,18 @@
             // Keep the BU-based title as fallback if no location title exists
             const buTitle = !locationTitle ? `<h3 class="popup-title">${p.buHq === 'Aerospace partner' ? 'Bauer' : (p.bu || '') + (p.bu ? ' Site' : '')}</h3>` : '';
             const center = p.title ? `<p class="popup-sub"><span class="popup-section">Center of technical excellence</span><br>${p.title}</p>` : '';
-            // Handle links - only show if links array exists and has items
-            let linkBadges = '';
-            let linkHeader = p.linksHeader || '';
-            let hasLinks = false;
-            
-            if (p.links && Array.isArray(p.links) && p.links.length > 0) {
-                // Use links array
-                hasLinks = true;
-                linkBadges = p.links.map(link => {
-                    let url = link.url || 'javascript:void(0)';
-                    // Normalize URL - add https:// if missing
-                    if (url && url !== 'javascript:void(0)' && !url.match(/^https?:\/\//i)) {
-                        url = 'https://' + url;
-                    }
-                    // Append UTM parameters
-                    url = appendUTMToURL(url);
-                    const isExternal = url.startsWith('http');
-                    const target = isExternal ? ' target="_blank" rel="noopener"' : '';
-                    return `<a href="${url}"${target} class="badge" style="margin-right: 8px; margin-bottom: 4px; display: inline-block; text-decoration: none; color: var(--accent);">Visit website</a>`;
-                }).join('');
-            }
-            
-            const linkRow = hasLinks ? `<div class="popup-section"><span class="popup-label" style="color:var(--accent)!important;font-weight:800!important;display:inline!important">${linkHeader}</span><br>${linkBadges}</div><div class="py-1"></div><hr><div class="py-1"></div>` : '';
+            const capabilitiesRow = renderCapabilitiesList(
+                p.capabilities || [],
+                p.linksHeader || 'Facility capabilities',
+                {wrapperClass: 'popup-section', labelClass: 'popup-label', listClass: 'sb-capabilities', wrapperTag: 'div'}
+            );
             const phoneRow = p.phone ? `<div class="popup-section"><span class="popup-label">Phone:</span> <a class="popup-link" style="color:#fff!important;font-weight:800;text-decoration:underline!important" href="${telHref(p.phone)}">${p.phone}</a></div>` : '';
+            const emailRow = p.email ? `<div class="popup-section"><span class="popup-label">Email:</span> <a class="popup-link" style="color:#fff!important;font-weight:800;text-decoration:underline!important" href="mailto:${p.email}">${p.email}</a></div>` : '';
             
             // Get sales managers for this location
             const matchingManagers = getSalesManagersForLocation(p.address);
             const salesManagersRow = matchingManagers.length > 0 ? 
-                `<div class="py-1"></div><hr><div class="py-1"></div><div class="popup-section"><span class="popup-label" style="color:var(--accent)!important;font-weight:800!important;display:block!important;margin-bottom:12px;">Sales Managers</span>${matchingManagers.map(formatSalesManagerHTML).join('')}</div>` : '';
+                `<div class="py-1"></div><hr><div class="py-1"></div><div class="popup-section"><span class="popup-label" style="color:var(--accent)!important;font-weight:800!important;display:block!important;margin-bottom:12px;">Sales area manager</span>${matchingManagers.map(formatSalesManagerHTML).join('')}</div>` : '';
             
             const bottom = settings.showWeather ? `<div class="popup-bottom"><span class="status">${p.status || ''}</span></div>` : '';
             const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address || '')}`;
@@ -759,7 +766,9 @@
             const driveBtn = `<a class="${ctaClasses} mb-4 " href="${mapsUrl}" target="_blank" rel="noopener">${drivingDirectionsText}</a>`;
             // Use titleDisplay (location title) if available, otherwise fall back to buTitle
             const finalTitle = titleDisplay || buTitle;
-            return `<div class="popup-cap"></div><div class="popup-inner">${buBadge}${finalTitle}${videoBlock}${logoBlock}${addr}${driveBtn}${linkRow}${phoneRow}${salesManagersRow}</div>${bottom}`;
+            const capabilitySection = capabilitiesRow ? `<div class="py-1"></div><hr><div class="py-1"></div>${capabilitiesRow}` : '';
+            const contactSection = (phoneRow || emailRow) ? `<div class="py-1"></div><hr><div class="py-1"></div>${phoneRow}${emailRow}` : '';
+            return `<div class="popup-cap"></div><div class="popup-inner">${buBadge}${finalTitle}${videoBlock}${logoBlock}${addr}${driveBtn}${capabilitySection}${contactSection}${salesManagersRow}</div>${bottom}`;
         }
         
         function animateOpen(popup) {
@@ -791,13 +800,17 @@
         
         // Sidebar list
         const listEl = document.getElementById('list');
-        const searchEl = document.getElementById('searchBox');
-        const buFilterEl = document.getElementById('buFilter');
+        const countryFilterEl = document.getElementById('countryFilter');
+        const stateFilterEl = document.getElementById('stateFilter');
+        const clearRegionEl = document.getElementById('clearRegion');
         const cv = document.getElementById('countVisible');
         const ct = document.getElementById('countTotal');
         
-        // Tab filter state
-        let currentFilter = 'locations'; // 'locations', 'global-reps', 'outside-reps'
+        let selectedCountry = '';
+        let selectedState = '';
+        let availableCountries = [];
+        let statesByCountry = new Map();
+        let isUpdatingFilters = false;
         
         // Helper function to get headshot photo URL
         function getHeadshotPhoto(name) {
@@ -1002,6 +1015,8 @@
             }
         ];
         
+        const allSalesManagers = salesManagers.length ? salesManagers : hardcodedSalesManagers;
+        
         function haversineKm(aLng, aLat, bLng, bLat) {
             const R = 6371;
             const dLat = (bLat - aLat) * Math.PI / 180;
@@ -1011,43 +1026,57 @@
             const t = s1 * s1 + Math.cos(aLat * Math.PI / 180) * Math.cos(bLat * Math.PI / 180) * s2 * s2;
             return 2 * R * Math.asin(Math.min(1, Math.sqrt(t)));
         }
+
+        function normalizeHttpUrl(url) {
+            if (!url) return '';
+            const trimmed = String(url).trim();
+            if (!trimmed) return '';
+            if (/^(mailto:|tel:)/i.test(trimmed)) {
+                return trimmed;
+            }
+            if (!/^https?:\/\//i.test(trimmed)) {
+                return 'https://' + trimmed;
+            }
+            return trimmed;
+        }
+
+        function renderCapabilitiesList(items, headerText, options = {}) {
+            if (!items || items.length === 0) return '';
+            const label = headerText || 'Facility capabilities';
+            const wrapperClass = options.wrapperClass || 'sb-line';
+            const labelClass = options.labelClass || 'sb-label';
+            const listClass = options.listClass || 'sb-capabilities';
+            const wrapperTag = options.wrapperTag || 'div';
+            const listItems = items.map(item => {
+                const itemLabel = item.label || '';
+                const rawUrl = item.url ? normalizeHttpUrl(item.url) : '';
+                if (!itemLabel) return '';
+                if (rawUrl) {
+                    const finalUrl = rawUrl.startsWith('http') ? appendUTMToURL(rawUrl) : rawUrl;
+                    const target = rawUrl.startsWith('http') ? ' target="_blank" rel="noopener"' : '';
+                    return `<li><a class="sb-link" href="${finalUrl}"${target}>${itemLabel}</a></li>`;
+                }
+                return `<li>${itemLabel}</li>`;
+            }).filter(Boolean).join('');
+            if (!listItems) return '';
+            return `<${wrapperTag} class="${wrapperClass}"><span class="${labelClass}">${label}:</span><ul class="${listClass}">${listItems}</ul></${wrapperTag}>`;
+        }
         
         function listItemHTML(f) {
             const p = f.properties;
             const buLbl = formatBULabel(p.bu, p.buHq);
             const statusId = `status-${p._id}`;
-            const linkURL = resolveLink(p.linkLabel) || 'javascript:void(0)';
             const formattedAddress = formatAddress(p.address);
             const displayTitle = p.buHq === 'Aerospace partner' ? 'Bauer' : (p.heading || p.title || buLbl || '');
+            const capabilitiesHtml = renderCapabilitiesList(p.capabilities || [], p.linksHeader || 'Facility capabilities');
             return `<li class="sb-item" data-id="${p._id}">
                 <h4 class="sb-title" style="display:block!important;font-size:18px!important;">${displayTitle}</h4>
                 <p class="sb-meta">
                     ${buLbl ? `<span class="badge">${buLbl}</span>` : ''}
                     <span class="sb-line">${formattedAddress}</span>
-                    ${(() => {
-                        let linkBadges = '';
-                        let linkHeader = p.linksHeader || '';
-                        let hasLinks = false;
-                        
-                        if (p.links && Array.isArray(p.links) && p.links.length > 0) {
-                            hasLinks = true;
-                            linkBadges = p.links.map(link => {
-                                let url = link.url || 'javascript:void(0)';
-                                // Normalize URL - add https:// if missing
-                                if (url && url !== 'javascript:void(0)' && !url.match(/^https?:\/\//i)) {
-                                    url = 'https://' + url;
-                                }
-                                // Append UTM parameters
-                                url = appendUTMToURL(url);
-                                const isExternal = url.startsWith('http');
-                                const target = isExternal ? ' target="_blank" rel="noopener"' : '';
-                                return `<a href="${url}"${target} class="badge" style="margin-right: 6px; margin-bottom: 2px; display: inline-block; text-decoration: none; color: var(--accent);">Visit website</a>`;
-                            }).join('');
-                        }
-                        
-                        return hasLinks ? `<span class="sb-line"><span style="color:var(--accent)!important;font-weight:800!important;display:inline!important">${linkHeader}</span><br>${linkBadges}</span>` : '';
-                    })()}
-                    ${p.phone ? `<span class="sb-line"><span style="color:var(--accent)!important;font-weight:800!important">Phone:</span> <a class="sb-link" href="${telHref(p.phone)}">${p.phone}</a></span>` : ''}
+                    ${p.phone ? `<span class="sb-line"><span class="sb-label">Phone:</span> <a class="sb-link" href="${telHref(p.phone)}">${p.phone}</a></span>` : ''}
+                    ${p.email ? `<span class="sb-line"><span class="sb-label">Email:</span> <a class="sb-link" href="mailto:${p.email}">${p.email}</a></span>` : ''}
+                    ${capabilitiesHtml}
                     ${settings.showWeather ? `<span class="sb-line"><span id="${statusId}" class="status-holder${p.status ? ' pop-in' : ''}">${p.status || ''}</span></span>` : ''}
                 </p>
             </li>`;
@@ -1080,7 +1109,8 @@
         // Get country center coordinates
         function getCountryCenterCoords(country) {
             const countryCenters = {
-                'Mexico': [-102.5528, 23.6345] // Center of Mexico
+                'United States': [-95.7129, 37.0902],
+                'Mexico': [-102.5528, 23.6345]
             };
             return countryCenters[country] || null;
         }
@@ -2154,333 +2184,366 @@
             return expandedTerms;
         }
         
+        function normalizeCountrySelection(country) {
+            if (!country) return '';
+            return normalizeCountryName(country);
+        }
+
+        function isUnitedStatesCountry(country) {
+            return countryKey(country) === countryKey('United States');
+        }
+
+        function filterLocationsBySelection() {
+            if (!selectedCountry) return feats.slice();
+            const selectedCountryKey = countryKey(selectedCountry);
+            let pool = feats.filter(f => {
+                const countryKeys = Array.isArray(f.properties.countryKeys) ? f.properties.countryKeys : [];
+                return countryKeys.includes(selectedCountryKey);
+            });
+            if (selectedState) {
+                const stateCode = normalizeStateCode(selectedState);
+                pool = pool.filter(f => {
+                    const states = Array.isArray(f.properties.states) ? f.properties.states : [];
+                    return states.includes(stateCode);
+                });
+            }
+            return pool;
+        }
+
+        function getManagersForSelection() {
+            if (!selectedCountry) return [];
+            const normalizedCountry = normalizeCountrySelection(selectedCountry);
+            const requiresState = isUnitedStatesCountry(normalizedCountry);
+            if (requiresState && !selectedState) {
+                return [];
+            }
+            const locationStates = selectedState ? [normalizeStateCode(selectedState)] : [];
+            const locationCountries = normalizedCountry ? [normalizedCountry] : [];
+            return allSalesManagers.filter(manager => managerMatchesCoverage(manager, locationStates, locationCountries));
+        }
+
+        function managerListItemHTML(manager) {
+            const name = manager.name || '';
+            const titleBadge = manager.title ? `<span class="badge">${manager.title}</span>` : '';
+            const emailLine = manager.email ? `<span class="sb-line"><span class="sb-label">Email:</span> <a class="sb-link" href="mailto:${manager.email}">${manager.email}</a></span>` : '';
+            const phoneLine = manager.phone ? `<span class="sb-line"><span class="sb-label">Phone:</span> <a class="sb-link" href="${telHref(manager.phone)}">${manager.phone}</a></span>` : '';
+            return `<li class="sb-item sb-manager-item">
+                <h4 class="sb-title" style="display:block!important;font-size:18px!important;">${name}</h4>
+                <p class="sb-meta">
+                    ${titleBadge}
+                    ${phoneLine}
+                    ${emailLine}
+                </p>
+            </li>`;
+        }
+
         function buildList() {
-            const q = (searchEl?.value || '').toLowerCase();
-            const buSel = (buFilterEl?.value || 'all');
-            const center = map.getCenter();
-            
-            // Expand search query to include state abbreviations/names
-            const searchTerms = expandSearchQuery(q);
-            
-            // Filter locations
-            let pool = feats.slice();
-            if (buFilterEl && buSel && buSel !== 'all') {
-                pool = pool.filter(f => {
-                    const p = f.properties;
-                    const bu = (p.buEffective || p.bu || '').toLowerCase();
-                    return bu === buSel.toLowerCase();
-                });
+            if (!listEl) return;
+            const normalizedCountry = normalizeCountrySelection(selectedCountry);
+            const requiresState = normalizedCountry && isUnitedStatesCountry(normalizedCountry);
+
+            if (!normalizedCountry) {
+                listEl.innerHTML = '<li class="sb-empty">Select a country to see contacts.</li>';
+                if (cv) cv.textContent = '0';
+                if (ct) ct.textContent = feats.length;
+                return;
             }
-            if (q) {
-                pool = pool.filter(f => {
-                    const searchableText = JSON.stringify(f.properties).toLowerCase();
-                    // Check if any search term matches
-                    return searchTerms.some(term => searchableText.includes(term));
-                });
+
+            if (requiresState && !selectedState) {
+                listEl.innerHTML = `<li class="sb-empty">Select a state to see contacts for ${normalizedCountry}.</li>`;
+                if (cv) cv.textContent = '0';
+                if (ct) ct.textContent = feats.length;
+                return;
             }
-            
-            // Filter sales managers based on search
-            let matchingManagers = hardcodedSalesManagers;
-            if (q) {
-                matchingManagers = hardcodedSalesManagers.filter(manager => {
-                    // Check if this is a global rep (no states, no countries)
-                    const isGlobal = (!manager.states || manager.states.length === 0) && 
-                                     (!manager.countries || manager.countries.length === 0);
-                    
-                    // Global reps always show in search results
-                    if (isGlobal) {
-                        return true;
-                    }
-                    
-                    // For non-global reps, check if search matches
-                    const searchText = [
-                        manager.name || '',
-                        manager.title || '',
-                        manager.email || '',
-                        manager.phone || '',
-                        (manager.states || []).join(' '),
-                        (manager.countries || []).join(' '),
-                        (manager.regions || []).join(' ')
-                    ].join(' ').toLowerCase();
-                    // Check if any search term matches
-                    return searchTerms.some(term => searchText.includes(term));
-                });
+
+            const managers = getManagersForSelection().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+            const locations = filterLocationsBySelection().sort((a, b) => {
+                const aName = a.properties.title || a.properties.heading || '';
+                const bName = b.properties.title || b.properties.heading || '';
+                return aName.localeCompare(bName);
+            });
+
+            const htmlParts = [];
+            htmlParts.push('<li class="sb-section-title">Sales area manager</li>');
+            if (managers.length) {
+                htmlParts.push(...managers.map(managerListItemHTML));
+            } else {
+                htmlParts.push('<li class="sb-empty">No sales manager found for this location.</li>');
             }
-            
-            // Create combined array with distance calculations
-            const combinedItems = [];
-            
-            // Add locations with their coordinates (only if filter allows)
-            if (currentFilter === 'locations') {
-                pool.forEach(f => {
-                    const coords = f.geometry.coordinates;
-                    const distance = haversineKm(center.lng, center.lat, coords[0], coords[1]);
-                    combinedItems.push({
-                        type: 'location',
-                        data: f,
-                        distance: distance
-                    });
-                });
+
+            htmlParts.push('<li class="sb-section-title">Facility locations</li>');
+            if (locations.length) {
+                htmlParts.push(...locations.map(listItemHTML));
+            } else {
+                htmlParts.push('<li class="sb-empty">No facilities found for this location.</li>');
             }
-            
-            // Add managers with their coverage area center (only if filter allows)
-            if (currentFilter === 'global-reps' || currentFilter === 'outside-reps') {
-                // Filter managers based on whether they're global or outside
-                const filteredManagers = matchingManagers.filter(manager => {
-                    const isGlobal = (!manager.states || manager.states.length === 0) && 
-                                     (!manager.countries || manager.countries.length === 0);
-                    
-                    if (currentFilter === 'global-reps') {
-                        return isGlobal; // Only global reps
-                    } else if (currentFilter === 'outside-reps') {
-                        return !isGlobal; // Only outside reps (have states/countries)
-                    }
-                    return false;
-                });
-                
-                filteredManagers.forEach(manager => {
-                    const managerCenter = getManagerCenterCoords(manager);
-                    let distance = Infinity; // Default to end of list if no coverage
-                    if (managerCenter) {
-                        distance = haversineKm(center.lng, center.lat, managerCenter[0], managerCenter[1]);
-                    }
-                    combinedItems.push({
-                        type: 'manager',
-                        data: manager,
-                        distance: distance
-                    });
-                });
-            }
-            
-            // Sort everything by distance
-            combinedItems.sort((a, b) => a.distance - b.distance);
-            
-            // Build HTML for sorted items
-            const htmlItems = combinedItems.map(item => {
-                if (item.type === 'location') {
-                    return listItemHTML(item.data);
-                } else {
-                    // Build manager HTML - formatted like locations with circular photo
-                    const manager = item.data;
-                    const name = manager.name || '';
-                    const photo = manager.photo ? `<img src="${manager.photo}" alt="${name}" style="width: 50px; height: 50px; border-radius: 5000%; object-fit: cover; border: 2px solid var(--accent); float: left; margin-right: 12px; margin-bottom: 8px;">` : '';
-                    const titleBadge = manager.title ? `<span class="badge">${manager.title}</span>` : '';
-                    
-                    // Build coverage display
-                    let coverageParts = [];
-                    if (manager.states && manager.states.length > 0) {
-                        coverageParts.push(manager.states.join(', '));
-                    }
-                    if (manager.countries && manager.countries.length > 0) {
-                        coverageParts.push(manager.countries.join(', '));
-                    }
-                    if (manager.regions && manager.regions.length > 0) {
-                        coverageParts.push(manager.regions.join(', '));
-                    }
-                    // Show "Global" if no coverage defined
-                    const coverageDisplay = coverageParts.length > 0 
-                        ? coverageParts.join(' • ')
-                        : 'Global';
-                    const coverageLine = `<span class="sb-line"><span style="color:var(--accent)!important;font-weight:800!important">Coverage:</span> ${coverageDisplay}</span>`;
-                    
-                    const emailLine = manager.email ? `<span class="sb-line"><span style="color:var(--accent)!important;font-weight:800!important">Email:</span> <a class="sb-link" href="mailto:${manager.email}">${manager.email}</a></span>` : '';
-                    const phoneLine = manager.phone ? `<span class="sb-line"><span style="color:var(--accent)!important;font-weight:800!important">Phone:</span> <a class="sb-link" href="${telHref(manager.phone)}">${manager.phone}</a></span>` : '';
-                    
-                    return `<li class="sb-item sales-manager-item" data-manager-name="${name}">
-                        ${photo}
-                        <h4 class="sb-title" style="display:block!important;font-size:18px!important;color:#fff!important;font-weight:800!important;padding:0 8px!important;">${name}</h4>
-                        <p class="sb-meta">
-                            ${titleBadge}
-                            ${coverageLine}
-                            ${phoneLine}
-                            ${emailLine}
-                        </p>
-                    </li>`;
-                }
-            }).join('');
-            
-            // Render combined list
-            if (listEl) {
-                listEl.innerHTML = htmlItems;
-                
-                // Update visible count
-                if (cv) cv.textContent = combinedItems.length;
-                
-                // Update total count based on current filter
-                if (ct) {
-                    let totalCount = 0;
-                    if (currentFilter === 'locations') {
-                        totalCount = feats.length;
-                    } else if (currentFilter === 'global-reps') {
-                        totalCount = hardcodedSalesManagers.filter(m => 
-                            (!m.states || m.states.length === 0) && 
-                            (!m.countries || m.countries.length === 0)
-                        ).length;
-                    } else if (currentFilter === 'outside-reps') {
-                        totalCount = hardcodedSalesManagers.filter(m => 
-                            (m.states && m.states.length > 0) || 
-                            (m.countries && m.countries.length > 0)
-                        ).length;
-                    }
-                    ct.textContent = totalCount;
-                }
-                
-                // Add click handlers for locations
-                listEl.querySelectorAll('.sb-item:not(.sales-manager-item)').forEach(li => {
-                    li.addEventListener('click', e => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const id = +li.dataset.id;
-                        if (!id) return;
-                        const f = feats.find(x => x.properties._id === id);
-                        if (!f) return;
-                        // Clear all highlights when clicking a location
-                        clearAllHighlights();
-                        if (selectedId && selectedId !== id) {
-                            try {
-                                map.stop();
-                            } catch(_) {}
-                            map.flyTo({
-                                center: f.geometry.coordinates,
-                                zoom: Math.max(map.getZoom(), 8.8),
-                                duration: 1200,
-                                easing: t => 1 - Math.pow(1-t, 3),
-                                essential: true
-                            });
-                            map.once('moveend', () => {
-                                goTo(id);
-                            });
-                        } else {
+
+            listEl.innerHTML = htmlParts.join('');
+
+            if (cv) cv.textContent = String(locations.length);
+            if (ct) ct.textContent = String(feats.length);
+
+            listEl.querySelectorAll('.sb-item[data-id]').forEach(li => {
+                li.addEventListener('click', e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const id = +li.dataset.id;
+                    if (!id) return;
+                    const f = feats.find(x => x.properties._id === id);
+                    if (!f) return;
+                    if (selectedId && selectedId !== id) {
+                        try {
+                            map.stop();
+                        } catch(_) {}
+                        map.flyTo({
+                            center: f.geometry.coordinates,
+                            zoom: Math.max(map.getZoom(), 8.8),
+                            duration: 1200,
+                            easing: t => 1 - Math.pow(1-t, 3),
+                            essential: true
+                        });
+                        map.once('moveend', () => {
                             goTo(id);
-                        }
-                    }, {passive: false});
-                });
-                
-                // Add click handlers for sales managers
-                listEl.querySelectorAll('.sales-manager-item').forEach(li => {
-                    li.addEventListener('click', e => {
-                        // Don't trigger if clicking on a link
-                        if (e.target.tagName === 'A') return;
-                        
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const managerName = li.dataset.managerName;
-                        const manager = hardcodedSalesManagers.find(m => m.name === managerName);
-                        if (manager) {
-                            zoomToSalesManager(manager);
-                        }
-                    }, {passive: false});
-                });
-            }
-        }
-        
-        if (searchEl) searchEl.addEventListener('input', buildList);
-        if (buFilterEl) {
-            buFilterEl.addEventListener('change', () => {
-                applyMapFilter();
-                buildList();
+                        });
+                    } else {
+                        goTo(id);
+                    }
+                }, {passive: false});
             });
         }
         
-        // Tab filter event listeners
-        const tabButtons = document.querySelectorAll('.sb-tab');
-        
-        // Initialize active tab with !important styles
-        const initialActiveTab = document.querySelector('.sb-tab.active');
-        if (initialActiveTab) {
-            initialActiveTab.style.setProperty('color', '#fff', 'important');
-            initialActiveTab.style.setProperty('background', 'var(--accent)', 'important');
-            initialActiveTab.style.setProperty('box-shadow', '0 2px 4px rgba(0,0,0,0.2)', 'important');
-            initialActiveTab.style.setProperty('display', 'flex', 'important');
-            initialActiveTab.style.setProperty('align-items', 'center', 'important');
-            initialActiveTab.style.setProperty('justify-content', 'center', 'important');
-            initialActiveTab.style.setProperty('text-align', 'center', 'important');
-            initialActiveTab.style.setProperty('padding', '12px 16px', 'important');
-            initialActiveTab.style.setProperty('min-height', '40px', 'important');
-            initialActiveTab.style.setProperty('line-height', '1.2', 'important');
-            initialActiveTab.style.setProperty('text-transform', 'none', 'important');
-            initialActiveTab.style.setProperty('margin', '0', 'important');
-            initialActiveTab.style.setProperty('margin-bottom', '0', 'important');
-            initialActiveTab.style.setProperty('margin-top', '0', 'important');
-        }
-        
-        // Initialize inactive tabs
-        tabButtons.forEach(t => {
-            if (!t.classList.contains('active')) {
-                t.style.setProperty('color', 'rgba(255,255,255,0.6)', 'important');
-                t.style.setProperty('background', 'transparent', 'important');
-                t.style.setProperty('box-shadow', 'none', 'important');
-                t.style.setProperty('display', 'flex', 'important');
-                t.style.setProperty('align-items', 'center', 'important');
-                t.style.setProperty('justify-content', 'center', 'important');
-                t.style.setProperty('text-align', 'center', 'important');
-                t.style.setProperty('padding', '12px 16px', 'important');
-                t.style.setProperty('min-height', '40px', 'important');
-                t.style.setProperty('line-height', '1.2', 'important');
-                t.style.setProperty('text-transform', 'none', 'important');
-                t.style.setProperty('margin', '0', 'important');
-                t.style.setProperty('margin-bottom', '0', 'important');
-                t.style.setProperty('margin-top', '0', 'important');
+        function normalizeManagerCoverage(manager) {
+            const states = [];
+            const countries = [];
+            if (Array.isArray(manager.states)) {
+                manager.states.forEach(state => {
+                    const code = normalizeStateCode(state);
+                    if (code) states.push(code);
+                });
             }
-        });
-        
-        tabButtons.forEach(tab => {
-            tab.addEventListener('click', e => {
+            if (Array.isArray(manager.countries)) {
+                manager.countries.forEach(country => {
+                    const normalized = normalizeCountrySelection(country);
+                    if (normalized) countries.push(normalized);
+                });
+            }
+            if (Array.isArray(manager.regions)) {
+                manager.regions.forEach(region => {
+                    const trimmed = String(region || '').trim();
+                    if (!trimmed) return;
+                    const upper = trimmed.toUpperCase();
+                    if (STATE_NAME_LOOKUP[upper]) {
+                        states.push(STATE_NAME_LOOKUP[upper]);
+                    } else if (/^[A-Z]{2}$/.test(upper)) {
+                        states.push(upper);
+                    } else {
+                        const normalized = normalizeCountrySelection(trimmed);
+                        if (normalized) countries.push(normalized);
+                    }
+                });
+            }
+            const uniqueStates = Array.from(new Set(states));
+            let uniqueCountries = Array.from(new Set(countries));
+            if (uniqueStates.length && uniqueCountries.length === 0) {
+                uniqueCountries = ['United States'];
+            }
+            return {states: uniqueStates, countries: uniqueCountries};
+        }
+
+        function collectAvailableRegions() {
+            const countrySet = new Set();
+            const stateMap = new Map();
+
+            const addCountry = country => {
+                const normalized = normalizeCountrySelection(country);
+                if (normalized) countrySet.add(normalized);
+            };
+
+            const addState = (country, state) => {
+                const normalizedCountry = normalizeCountrySelection(country);
+                const normalizedState = normalizeStateCode(state);
+                if (!normalizedCountry || !normalizedState) return;
+                const key = countryKey(normalizedCountry);
+                if (!stateMap.has(key)) {
+                    stateMap.set(key, new Set());
+                }
+                stateMap.get(key).add(normalizedState);
+            };
+
+            feats.forEach(f => {
+                const countries = Array.isArray(f.properties.countries) ? f.properties.countries : [];
+                const states = Array.isArray(f.properties.states) ? f.properties.states : [];
+                countries.forEach(addCountry);
+                if (states.length) {
+                    addCountry('United States');
+                    states.forEach(state => addState('United States', state));
+                }
+            });
+
+            allSalesManagers.forEach(manager => {
+                const coverage = normalizeManagerCoverage(manager);
+                coverage.countries.forEach(addCountry);
+                if (coverage.states.length) {
+                    addCountry('United States');
+                    coverage.states.forEach(state => addState('United States', state));
+                }
+            });
+
+            availableCountries = Array.from(countrySet).sort((a, b) => a.localeCompare(b));
+            statesByCountry = stateMap;
+        }
+
+        function updateStateOptions(country, preserveState = false) {
+            if (!stateFilterEl) return;
+            const normalizedCountry = normalizeCountrySelection(country);
+            const isUs = normalizedCountry && isUnitedStatesCountry(normalizedCountry);
+            if (!normalizedCountry || !isUs) {
+                stateFilterEl.innerHTML = '<option value="">Select a state</option>';
+                stateFilterEl.disabled = true;
+                if (!preserveState) {
+                    selectedState = '';
+                }
+                return;
+            }
+
+            const stateSet = statesByCountry.get(countryKey(normalizedCountry));
+            const states = stateSet ? Array.from(stateSet).sort() : [];
+            stateFilterEl.innerHTML = '<option value="">Select a state</option>';
+            states.forEach(state => {
+                const option = document.createElement('option');
+                const name = US_STATE_MAP[state] ? ` - ${US_STATE_MAP[state]}` : '';
+                option.value = state;
+                option.textContent = `${state}${name}`;
+                stateFilterEl.appendChild(option);
+            });
+            stateFilterEl.disabled = states.length === 0;
+
+            if (preserveState && selectedState && states.includes(selectedState)) {
+                stateFilterEl.value = selectedState;
+            } else if (!preserveState) {
+                selectedState = '';
+            }
+        }
+
+        function populateRegionFilters() {
+            if (!countryFilterEl || !stateFilterEl) return;
+            collectAvailableRegions();
+            const currentCountryKey = countryKey(selectedCountry || countryFilterEl.value || '');
+            countryFilterEl.innerHTML = '<option value="">Select a country</option>';
+            availableCountries.forEach(country => {
+                const option = document.createElement('option');
+                option.value = country;
+                option.textContent = country;
+                countryFilterEl.appendChild(option);
+            });
+            const matchedCountry = availableCountries.find(c => countryKey(c) === currentCountryKey) || '';
+            if (matchedCountry) {
+                selectedCountry = matchedCountry;
+                countryFilterEl.value = matchedCountry;
+            }
+            updateStateOptions(selectedCountry, true);
+        }
+
+        function updateMapHighlights() {
+            clearAllHighlights();
+            if (selectedState) {
+                highlightStates([selectedState]);
+                return;
+            }
+            if (selectedCountry) {
+                highlightCountries([selectedCountry]);
+            }
+        }
+
+        function flyToSelection() {
+            let center = null;
+            let zoom = null;
+            if (selectedState) {
+                center = getStateCenterCoords(selectedState);
+                zoom = 5;
+            } else if (selectedCountry) {
+                center = getCountryCenterCoords(selectedCountry);
+                zoom = isUnitedStatesCountry(selectedCountry) ? 3.5 : 3.2;
+            }
+            if (!center || !zoom) return;
+            try {
+                map.stop();
+            } catch(_) {}
+            map.flyTo({
+                center,
+                zoom,
+                duration: 1200,
+                essential: true
+            });
+        }
+
+        function applySelectionUpdates({flyTo = false} = {}) {
+            updateMapHighlights();
+            applyMapFilter();
+            buildList();
+            if (flyTo) {
+                flyToSelection();
+            }
+        }
+
+        function selectRegion(country, state, {flyTo = false} = {}) {
+            isUpdatingFilters = true;
+            selectedCountry = normalizeCountrySelection(country);
+            selectedState = state ? normalizeStateCode(state) : '';
+            if (countryFilterEl) {
+                const countryOptions = Array.from(countryFilterEl.options).map(opt => opt.value);
+                if (selectedCountry && !countryOptions.includes(selectedCountry)) {
+                    const option = document.createElement('option');
+                    option.value = selectedCountry;
+                    option.textContent = selectedCountry;
+                    countryFilterEl.appendChild(option);
+                }
+                countryFilterEl.value = selectedCountry || '';
+            }
+            updateStateOptions(selectedCountry, true);
+            if (stateFilterEl) {
+                const stateOptions = Array.from(stateFilterEl.options).map(opt => opt.value);
+                if (selectedState && !stateOptions.includes(selectedState)) {
+                    const option = document.createElement('option');
+                    const name = US_STATE_MAP[selectedState] ? ` - ${US_STATE_MAP[selectedState]}` : '';
+                    option.value = selectedState;
+                    option.textContent = `${selectedState}${name}`;
+                    stateFilterEl.appendChild(option);
+                }
+                stateFilterEl.value = selectedState || '';
+            }
+            isUpdatingFilters = false;
+            applySelectionUpdates({flyTo});
+        }
+
+        function clearRegionSelection() {
+            selectRegion('', '', {flyTo: false});
+        }
+
+        if (countryFilterEl) {
+            countryFilterEl.addEventListener('change', () => {
+                if (isUpdatingFilters) return;
+                selectedCountry = normalizeCountrySelection(countryFilterEl.value);
+                selectedState = '';
+                updateStateOptions(selectedCountry, false);
+                applySelectionUpdates({flyTo: true});
+            });
+        }
+
+        if (stateFilterEl) {
+            stateFilterEl.addEventListener('change', () => {
+                if (isUpdatingFilters) return;
+                selectedState = normalizeStateCode(stateFilterEl.value);
+                applySelectionUpdates({flyTo: true});
+            });
+        }
+
+        if (clearRegionEl) {
+            clearRegionEl.addEventListener('click', e => {
                 e.preventDefault();
-                const filter = tab.dataset.filter;
-                
-                // Update active state with !important inline styles
-                tabButtons.forEach(t => {
-                    t.classList.remove('active');
-                    // Use setProperty with important flag for all styles
-                    t.style.setProperty('color', 'rgba(255,255,255,0.6)', 'important');
-                    t.style.setProperty('background', 'transparent', 'important');
-                    t.style.setProperty('box-shadow', 'none', 'important');
-                    t.style.setProperty('display', 'flex', 'important');
-                    t.style.setProperty('align-items', 'center', 'important');
-                    t.style.setProperty('justify-content', 'center', 'important');
-                    t.style.setProperty('text-align', 'center', 'important');
-                    t.style.setProperty('padding', '12px 16px', 'important');
-                    t.style.setProperty('min-height', '40px', 'important');
-                    t.style.setProperty('line-height', '1.2', 'important');
-                    t.style.setProperty('text-transform', 'none', 'important');
-                    t.style.setProperty('margin', '0', 'important');
-                    t.style.setProperty('margin-bottom', '0', 'important');
-                    t.style.setProperty('margin-top', '0', 'important');
-                });
-                tab.classList.add('active');
-                // Use setProperty with important flag for active tab
-                tab.style.setProperty('color', '#fff', 'important');
-                tab.style.setProperty('background', 'var(--accent)', 'important');
-                tab.style.setProperty('box-shadow', '0 2px 4px rgba(0,0,0,0.2)', 'important');
-                tab.style.setProperty('display', 'flex', 'important');
-                tab.style.setProperty('align-items', 'center', 'important');
-                tab.style.setProperty('justify-content', 'center', 'important');
-                tab.style.setProperty('text-align', 'center', 'important');
-                tab.style.setProperty('padding', '12px 16px', 'important');
-                tab.style.setProperty('min-height', '40px', 'important');
-                tab.style.setProperty('line-height', '1.2', 'important');
-                tab.style.setProperty('text-transform', 'none', 'important');
-                tab.style.setProperty('margin', '0', 'important');
-                tab.style.setProperty('margin-bottom', '0', 'important');
-                tab.style.setProperty('margin-top', '0', 'important');
-                
-                // Update filter state
-                currentFilter = filter;
-                
-                // Clear all highlights when switching between any tabs
-                clearAllHighlights();
-                
-                // Update marker visibility based on mode
-                updateMarkerVisibility();
-                
-                // Rebuild list
-                buildList();
+                clearRegionSelection();
             });
-        });
-        
-        map.on('moveend', buildList);
-        map.on('zoomend', buildList);
+        }
         
         // Weather preload
         function updateStatusAndRefresh(f, cw, tz) {
@@ -2721,13 +2784,9 @@
             scheduleHoverDismiss(2000);
         });
         
-        // Region hover for sales managers
-        let regionHoverPopup = null;
-        let regionHoverTimeout = null;
-        let lastHoveredRegion = null;
-        
         // Reverse geocoding cache
         const reverseGeocodeCache = new Map();
+        let ignoreNextMapClick = false;
         
         function reverseGeocode(lng, lat) {
             const cacheKey = `${lng.toFixed(2)},${lat.toFixed(2)}`;
@@ -2735,7 +2794,6 @@
                 return Promise.resolve(reverseGeocodeCache.get(cacheKey));
             }
             
-            // Use Mapbox reverse geocoding (free tier allows reasonable usage)
             return fetch(`https://api.mapbox.com/geocoding/v5/mapbox.places/${lng},${lat}.json?access_token=${apiKey}&types=region,place`)
                 .then(r => r.json())
                 .then(data => {
@@ -2743,7 +2801,6 @@
                     let country = null;
                     
                     if (data.features && data.features.length > 0) {
-                        // Look for region (state) or place
                         for (const feature of data.features) {
                             const context = feature.context || [];
                             for (const ctx of context) {
@@ -2771,126 +2828,33 @@
                 .catch(() => ({ region: null, country: null }));
         }
         
-        function showRegionSalesManagers(lng, lat) {
-            if (regionHoverTimeout) {
-                clearTimeout(regionHoverTimeout);
-            }
-            
-            regionHoverTimeout = setTimeout(() => {
-                reverseGeocode(lng, lat).then(({ region, country }) => {
-                    console.log('[SalesManagers] Reverse geocode result', { lng, lat, region, country });
-                    if (!region && !country) return;
-                    
-                    const hoverStates = [];
-                    const hoverCountries = [];
-                    const stateCode = stateNameToCode(region);
-                    if (stateCode) {
-                        hoverStates.push(stateCode);
-                    }
-                    if (country) {
-                        hoverCountries.push(country);
-                    }
-                    console.log('[SalesManagers] Hover coverage lookup', { hoverStates, hoverCountries });
-                    
-                    const matchingManagers = salesManagers.filter(manager => {
-                        const matches = managerMatchesCoverage(manager, hoverStates, hoverCountries);
-                        if (matches) {
-                            console.log('[SalesManagers] Hover match', { manager, hoverStates, hoverCountries });
-                        }
-                        return matches;
-                    });
-                    
-                    if (matchingManagers.length === 0) {
-                        if (regionHoverPopup) {
-                            regionHoverPopup.remove();
-                            regionHoverPopup = null;
-                        }
-                        return;
-                    }
-                    
-                    // Don't recreate popup if same region
-                    const currentRegion = region || country;
-                    if (lastHoveredRegion === currentRegion && regionHoverPopup) {
-                        return;
-                    }
-                    lastHoveredRegion = currentRegion;
-                    
-                    // Remove existing popup
-                    if (regionHoverPopup) {
-                        regionHoverPopup.remove();
-                    }
-                    
-                    // Create popup with sales managers
-                    const managersHTML = matchingManagers.map(formatSalesManagerHTML).join('');
-                    const regionName = region || country || 'Region';
-                    const popupContent = `<div style="max-width: 400px; max-height: 500px; overflow-y: auto;">
-                        <h3 style="margin: 0 0 16px 0; color: #fff; font-size: 1.2em; border-bottom: 1px solid var(--border); padding-bottom: 8px;">Sales Managers - ${regionName}</h3>
-                        ${managersHTML}
-                    </div>`;
-                    
-                    regionHoverPopup = new mapboxgl.Popup({
-                        offset: 12,
-                        closeButton: true,
-                        closeOnClick: false,
-                        closeOnMove: false,
-                        className: 'region-sales-managers-popup'
-                    })
-                        .setLngLat([lng, lat])
-                        .setHTML(popupContent)
-                        .addTo(map);
-                });
-            }, 500); // Debounce: wait 500ms before showing popup
+        function handleRegionClick(lng, lat) {
+            reverseGeocode(lng, lat).then(({ region, country }) => {
+                if (!region && !country) return;
+                const stateCode = stateNameToCode(region);
+                if (stateCode) {
+                    selectRegion('United States', stateCode, {flyTo: true});
+                    return;
+                }
+                if (country) {
+                    selectRegion(country, '', {flyTo: true});
+                }
+            });
         }
         
-        function hideRegionSalesManagers() {
-            if (regionHoverTimeout) {
-                clearTimeout(regionHoverTimeout);
-                regionHoverTimeout = null;
-            }
-            if (regionHoverPopup) {
-                regionHoverPopup.remove();
-                regionHoverPopup = null;
-                lastHoveredRegion = null;
-            }
-        }
-        
-        // Add mousemove handler for region detection (only when not hovering over markers)
-        let isHoveringMarker = false;
-        map.on('mouseenter', 'biz', () => {
-            isHoveringMarker = true;
-            hideRegionSalesManagers();
-        });
-        map.on('mouseleave', 'biz', () => {
-            isHoveringMarker = false;
-        });
-        
-        map.on('mousemove', (e) => {
-            // Only show region popup if not hovering over a marker and not clicking
-            if (isHoveringMarker || !e.lngLat) return;
-            
-            // Don't show if there's an active popup or preview popup
-            if (activePopup || previewPopup) {
-                hideRegionSalesManagers();
+        map.on('click', e => {
+            if (!e?.lngLat) return;
+            if (ignoreNextMapClick) {
+                ignoreNextMapClick = false;
                 return;
             }
-            
-            console.log('[SalesManagers] map mousemove', {
-                lng: e.lngLat.lng,
-                lat: e.lngLat.lat,
-                isHoveringMarker,
-                hasActivePopup: !!activePopup,
-                hasPreviewPopup: !!previewPopup
-            });
-            showRegionSalesManagers(e.lngLat.lng, e.lngLat.lat);
-        });
-        
-        map.on('click', () => {
-            hideRegionSalesManagers();
+            handleRegionClick(e.lngLat.lng, e.lngLat.lat);
         });
         
         map.on('click', 'biz', e => {
             const f = e.features && e.features[0];
             if (!f) return;
+            ignoreNextMapClick = true;
             e.preventDefault();
             if (e.originalEvent) e.originalEvent.preventDefault();
             cancelHoverDismiss();
@@ -2940,93 +2904,22 @@
             }, {passive: true});
         }
         
-        // Filter markers on map based on BU
+        // Filter markers on map based on selected region
         function applyMapFilter() {
-            const buSel = (buFilterEl?.value || 'all');
             if (!map.getLayer('biz')) return;
-            if (!buSel || buSel === 'all') {
+            if (!selectedCountry) {
                 map.setFilter('biz', null);
                 return;
             }
-            const buSelLower = buSel.toLowerCase();
-            map.setFilter('biz', ["==", ["downcase", ["get", "buEffective"]], buSelLower]);
+            const filters = [];
+            const selectedCountryKey = countryKey(selectedCountry);
+            filters.push(['in', selectedCountryKey, ['get', 'countryKeys']]);
+            if (selectedState) {
+                filters.push(['in', normalizeStateCode(selectedState), ['get', 'states']]);
+            }
+            map.setFilter('biz', ['all', ...filters]);
         }
         
-        // Toggle marker visibility based on current filter mode
-        function updateMarkerVisibility() {
-            // Wait for map to be ready if needed
-            if (!map.isStyleLoaded()) {
-                map.once('style.load', () => {
-                    updateMarkerVisibility();
-                });
-                return;
-            }
-            
-            if (!map.getLayer('biz')) {
-                console.log('biz layer not found, will retry...');
-                // Retry after a short delay in case layer is still being added
-                setTimeout(() => {
-                    if (map.getLayer('biz')) {
-                        updateMarkerVisibility();
-                    }
-                }, 100);
-                return;
-            }
-            
-            try {
-                if (currentFilter === 'locations') {
-                    // Show markers in locations mode
-                    map.setLayoutProperty('biz', 'visibility', 'visible');
-                    console.log('Markers set to visible (locations mode)');
-                } else if (currentFilter === 'global-reps' || currentFilter === 'outside-reps') {
-                    // Hide markers in reps mode
-                    map.setLayoutProperty('biz', 'visibility', 'none');
-                    console.log('Markers set to hidden (reps mode):', currentFilter);
-                }
-            } catch (e) {
-                console.error('Error updating marker visibility:', e);
-            }
-        }
-        
-        // Populate filter dropdown
-        function populateFilter() {
-            if (!buFilterEl) return;
-            const categories = new Set();
-            feats.forEach(f => {
-                const bu = f.properties.buEffective || f.properties.bu || '';
-                if (bu) categories.add(bu);
-            });
-            
-            // Hide filter if no categories exist
-            if (categories.size === 0) {
-                buFilterEl.style.display = 'none';
-                return;
-            }
-            
-            // Show filter if it was hidden
-            buFilterEl.style.display = 'block';
-            
-            const currentValue = buFilterEl.value;
-            const existingOptions = Array.from(buFilterEl.options).map(opt => opt.value);
-            
-            // Only update if categories have changed
-            const currentCategories = new Set(existingOptions.filter(v => v !== 'all'));
-            const categoriesChanged = categories.size !== currentCategories.size || 
-                Array.from(categories).some(cat => !currentCategories.has(cat));
-            
-            if (categoriesChanged) {
-                buFilterEl.innerHTML = '<option value="all">All business units</option>';
-                categories.forEach(cat => {
-                    const option = document.createElement('option');
-                    option.value = cat;
-                    option.textContent = cat;
-                    buFilterEl.appendChild(option);
-                });
-                if (currentValue && Array.from(categories).includes(currentValue)) {
-                    buFilterEl.value = currentValue;
-                }
-            }
-        }
         
         // Sidebar toggle
         const sidebarTab = document.getElementById('sidebarTab');
@@ -3055,8 +2948,7 @@
         if (resetBtn) {
             resetBtn.addEventListener('click', e => {
                 e.preventDefault();
-                // Clear all highlights when resetting
-                clearAllHighlights();
+                clearRegionSelection();
                 if (activePopup) {
                     const old = activePopup;
                     activePopup = null;
@@ -3118,7 +3010,7 @@
             if (settings.showWeather) {
                 preloadWeatherAll();
             }
-            populateFilter();
+            populateRegionFilters();
         });
         
         // Deep-linking support
