@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AC_IMMERSIVE_MAP_VERSION', '1.0.33');
+define('AC_IMMERSIVE_MAP_VERSION', '1.0.34');
 define('AC_IMMERSIVE_MAP_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('AC_IMMERSIVE_MAP_PLUGIN_PATH', plugin_dir_path(__FILE__));
 define('AC_IMMERSIVE_MAP_PLUGIN_BASENAME', plugin_basename(__FILE__));
@@ -440,6 +440,8 @@ class AC_Immersive_Map {
                     'video' => isset($location_data['video']) ? $location_data['video'] : '',
                     'logo' => $logo,
                     'phone' => isset($location_data['phone']) ? $location_data['phone'] : '',
+                    'email' => isset($location_data['email']) ? $location_data['email'] : '',
+                    'capabilities' => isset($location_data['capabilities']) ? $location_data['capabilities'] : '',
                     'category' => isset($location_data['category']) ? $location_data['category'] : ''
                 );
                 
@@ -586,10 +588,6 @@ class AC_Immersive_Map {
         // Get welcome text from settings
         $welcome_text = get_option('ac_immersive_map_welcome_text', 'Locations');
         
-        // Get categories to determine if filter should be shown
-        $categories = get_option('ac_immersive_map_categories', array());
-        $show_filter = !empty($categories);
-        
         // Get color settings to prevent flash of wrong colors
         $brand_color = get_option('ac_immersive_map_brand_color', '#0066ff');
         $accent_color = get_option('ac_immersive_map_accent_color', '#ff0000');
@@ -673,7 +671,7 @@ class AC_Immersive_Map {
             button[class*="map-cta"],
             button[class*="driving-directions"],
             button.map-driving-directions,
-            #map-wrap button:not(#sidebarTab):not(#resetBtn):not(#themeToggle):not(.vo-close):not(.mapboxgl-ctrl-zoom-in):not(.mapboxgl-ctrl-zoom-out):not(.sb-tab) {
+            #map-wrap button:not(#sidebarTab):not(#resetBtn):not(#themeToggle):not(#clearRegion):not(.vo-close):not(.mapboxgl-ctrl-zoom-in):not(.mapboxgl-ctrl-zoom-out):not(.sb-tab) {
                 background: transparent !important;
                 color: white !important;
                 border: none !important;
@@ -699,7 +697,7 @@ class AC_Immersive_Map {
             button[class*="map-cta"]:hover,
             button[class*="driving-directions"]:hover,
             button.map-driving-directions:hover,
-            #map-wrap button:not(#sidebarTab):not(#resetBtn):not(#themeToggle):not(.vo-close):not(.mapboxgl-ctrl-zoom-in):not(.mapboxgl-ctrl-zoom-out):not(.sb-tab):hover,
+            #map-wrap button:not(#sidebarTab):not(#resetBtn):not(#themeToggle):not(#clearRegion):not(.vo-close):not(.mapboxgl-ctrl-zoom-in):not(.mapboxgl-ctrl-zoom-out):not(.sb-tab):hover,
             a.kc-btn:hover,
             a.kc-seconday:hover,
             a.kc-secondary:hover,
@@ -1015,17 +1013,16 @@ class AC_Immersive_Map {
                     <div class="sb-stats d-none"><span id="countVisible">0</span> / <span id="countTotal">0</span></div>
                 </div>
                 <div class="sb-search py-3">
-                    <?php if ($show_filter): ?>
-                    <select id="buFilter" aria-label="Filter by business unit" style="display: block;">
-                        <option value="all">All business units</option>
+                    <label class="sb-field-label" for="countryFilter">Country</label>
+                    <select id="countryFilter" class="sb-select" aria-label="Select country">
+                        <option value="">Select a country</option>
                     </select>
-                    <?php endif; ?>
-                    <input id="searchBox" type="text" placeholder="Enter a reps name or your state/country" class="d-block">
-                    <div class="sb-tabs" style="display: flex; gap: 2px; margin-top: 12px; background: rgba(255,255,255,0.05); border-radius: 6px; padding: 2px;">
-                        <button class="sb-tab active" data-filter="locations" type="button" style="flex: 1; padding: 12px 16px !important; background: var(--accent) !important; border: none !important; border-radius: 4px !important; color: #fff !important; cursor: pointer !important; font-size: 12px !important; font-weight: 600 !important; display: flex !important; align-items: center !important; justify-content: center !important; text-align: center !important; box-shadow: 0 2px 4px rgba(0,0,0,0.2) !important; position: relative !important; min-height: 40px !important; text-transform: none !important; line-height: 1.2 !important; margin: 0 !important; margin-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0!important;">Locations</button>
-                        <button class="sb-tab" data-filter="global-reps" type="button" style="flex: 1; padding: 12px 16px !important; background: transparent !important; border: none !important; border-radius: 4px !important; color: rgba(255,255,255,0.6) !important; cursor: pointer !important; font-size: 12px !important; font-weight: 600 !important; display: flex !important; align-items: center !important; justify-content: center !important; text-align: center !important; position: relative !important; min-height: 40px !important; text-transform: none !important; line-height: 1.2 !important; margin: 0 !important; margin-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0px!important">Global Reps</button>
-                        <button class="sb-tab" data-filter="outside-reps" type="button" style="flex: 1; padding: 12px 16px !important; background: transparent !important; border: none !important; border-radius: 4px !important; color: rgba(255,255,255,0.6) !important; cursor: pointer !important; font-size: 12px !important; font-weight: 600 !important; display: flex !important; align-items: center !important; justify-content: center !important; text-align: center !important; position: relative !important; min-height: 40px !important; text-transform: none !important; line-height: 1.2 !important; margin: 0 !important; margin-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0px!important">Outside Reps</button>
-                    </div>
+                    <label class="sb-field-label" for="stateFilter">State</label>
+                    <select id="stateFilter" class="sb-select" aria-label="Select state" disabled>
+                        <option value="">Select a state</option>
+                    </select>
+                    <button id="clearRegion" type="button" class="sb-clear" aria-label="Clear selection">Clear selection</button>
+                    <p class="sb-hint">Select a country, then a state to see contacts and facilities.</p>
                 </div>
                 <ul id="list" class="sb-list"></ul>
             </div>

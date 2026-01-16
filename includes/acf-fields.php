@@ -151,6 +151,24 @@ function ac_immersive_map_register_acf_fields() {
                         ),
                     ),
                     array(
+                        'key' => 'field_location_email',
+                        'label' => 'Email',
+                        'name' => 'email',
+                        'type' => 'email',
+                        'instructions' => 'Email address for this facility',
+                        'wrapper' => array(
+                            'width' => '50',
+                        ),
+                    ),
+                    array(
+                        'key' => 'field_location_capabilities',
+                        'label' => 'Facility Capabilities',
+                        'name' => 'capabilities',
+                        'type' => 'textarea',
+                        'instructions' => 'Enter one capability per line',
+                        'rows' => 3,
+                    ),
+                    array(
                         'key' => 'field_location_video',
                         'label' => 'Featured Video URL',
                         'name' => 'video',
